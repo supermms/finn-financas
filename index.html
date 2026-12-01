@@ -527,10 +527,16 @@ function catsListHTML(c, maxN){
     return `<div class="it"><span style="font-size:16px;width:22px;text-align:center">${catOf(x.k).i}</span><span class="n">${esc(x.k)}<div style="height:5px;background:var(--panel2);border-radius:4px;margin-top:5px;max-width:220px"><div style="height:100%;width:${w}%;background:${col};border-radius:4px"></div></div>${x.lim?`<div class="lbl" style="font-size:11px;margin-top:3px;${st!=='ok'?'color:'+col+';font-weight:600':''}">${pct(x.v,x.lim)}% do limite de ${fmt(x.lim)}${st==='over'?' · passou '+fmt(x.v-x.lim):''}</div>`:''}</span><span class="v">${fmt(x.v)} <span class="lbl">${pct(x.v,c.receita)}%</span></span></div>`; }).join('') || '<div class="empty">Nada lançado ainda</div>';
 }
 function ritmoDados(idx, ateDia){
-  const K = keyOf(idx), n = dim(idx), acc = Array(n+1).fill(0), cats = {};
-  GL.forEach(g=>{ if(!g.data.startsWith(K) || iniParc(g)>1) return; const d = +g.data.slice(8); acc[d] = r2(acc[d] + g.valor); if(d<=ateDia) cats[g.cat] = r2((cats[g.cat]||0) + g.valor); });
-  for(let d=1; d<=n; d++) acc[d] = r2(acc[d] + acc[d-1]);
-  return {acc, n, ate: acc[Math.min(ateDia, n)], total: acc[n], cats};
+  const K = keyOf(idx), ini = K+'-01', n = dim(idx), dayV = Array(n+1).fill(0), cats = {};
+  const add = (d, v, cat) => { d = Math.max(0, Math.min(d, n)); dayV[d] = r2(dayV[d] + v); if(d<=ateDia) cats[cat] = r2((cats[cat]||0) + v); };
+  S.cartoes.forEach(k=>{
+    (CM[k.id+'|'+idx]?.items||[]).forEach(it=>{ const d = it.g.data < ini ? 0 : (it.g.data.startsWith(K) ? +it.g.data.slice(8) : n); add(d, it.v, it.g.cat); });
+    const aj = ajuste(k, idx); if(aj) add(0, aj, 'Fatura (fora do app)');
+  });
+  GL.forEach(g=>{ if(isCardM(g.metodo) || !g.data.startsWith(K)) return; add(+g.data.slice(8), g.valor, g.cat); });
+  const acc = Array(n+1).fill(0); acc[0] = dayV[0];
+  for(let d=1; d<=n; d++) acc[d] = r2(acc[d-1] + dayV[d]);
+  return {acc, n, ate: acc[Math.min(ateDia, n)], total: acc[n], inicio: acc[0], cats};
 }
 function ritmoHTML(V){
   if(V > TODAY_IDX) return '';
@@ -565,10 +571,11 @@ function ritmoHTML(V){
       <div><div class="lbl">${fechado?'Mês inteiro':'Até o dia '+diaP} em ${mesP}</div><div style="font-size:20px;font-weight:700;color:var(--muted);margin-top:4px">${fmt(prev.ate)}</div></div>
     </div>
     <div style="font-size:13px;margin:6px 0 10px">${frase}${!fechado&&prev.total?` <span class="lbl">${mesP.charAt(0).toUpperCase()+mesP.slice(1)} fechou em ${fmt(prev.total)}.</span>`:''}</div>
+    ${cur.inicio?`<div class="lbl" style="margin:-4px 0 8px">💳 ${mesA.charAt(0).toUpperCase()+mesA.slice(1)} começou com ${fmt(cur.inicio)} já na fatura (compras do mês anterior após o fechamento e parcelas)${prev.inicio?`; ${mesP} começou com ${fmt(prev.inicio)}`:''}.</div>`:''}
     ${svg}
     <div class="lbl" style="display:flex;gap:14px;margin-top:4px"><span><span class="dot" style="background:var(--blue)"></span>${mesA}</span><span><span class="dot" style="background:var(--soft)"></span>${mesP}</span><span style="margin-left:auto">acumulado por dia</span></div>
     ${allCats.length?`<div class="list" style="margin-top:8px">${allCats.map(x=>`<div class="it"><span style="font-size:16px;width:22px;text-align:center">${catOf(x.k).i}</span><span class="n">${esc(x.k)}</span><span class="v" style="color:${x.d>0?'var(--pink)':'var(--green)'}">${x.d>0?'+':'−'} ${fmt(Math.abs(x.d))}</span></div>`).join('')}</div>`:''}
-    <div class="lbl" style="margin-top:8px;font-size:11px">Compras lançadas (cartão, Pix, débito, dinheiro e recorrentes) pela data da compra; parceladas pelo valor total no dia da compra (parcelamentos que já vinham de antes não entram). Contas fixas não entram.</div>
+    <div class="lbl" style="margin-top:8px;font-size:11px">Tudo o que cai no mês: compras no cartão que entram na fatura do mês (incluindo as feitas após o fechamento anterior, parcelas e assinaturas) e Pix, débito e dinheiro pela data. Contas fixas não entram.</div>
   </section>`;
 }
 

@@ -292,7 +292,8 @@ const dim = idx => new Date(Math.floor(idx/12), idx%12+1, 0).getDate();
 const cardById = id => S.cartoes.find(k=>k.id===id);
 const isCardM = m => !!cardById(m);
 const cname = k => k.banco.trim().toLowerCase()===k.nome.trim().toLowerCase() ? k.banco : k.banco+' '+k.nome;
-const METODOS = {pix:{l:'Pix',i:'⚡'}, debito:{l:'Débito',i:'🏦'}, dinheiro:{l:'Dinheiro',i:'💵'}};
+const METODOS = {pix:{l:'Pix',i:'⚡'}, debito:{l:'Débito',i:'🏦'}, dinheiro:{l:'Dinheiro',i:'💵'}, planilha:{l:'Planilha',i:'📄'}};
+const mkOf = g => g.mes || g.data.slice(0,7);
 const metodoLabel = m => METODOS[m]?.l || (cardById(m) ? cname(cardById(m)) : 'Cartão removido');
 const salPadrao = (idx, st) => { st=st||S; const h=(st.renda.hist||[]).filter(x=>x.desde<=idx).sort((a,b)=>a.desde-b.desde).pop(); return h ? h.valor : st.renda.salario; };
 
@@ -332,7 +333,7 @@ let GL = [], CM = {}, COMP = {};
 function rebuild(){
   GL = G(); CM = {}; COMP = {};
   GL.forEach(g=>{
-    const n=nParc(g), ini=iniParc(g), P=idxOf(g.data), k=cardById(g.metodo);
+    const n=nParc(g), ini=iniParc(g), k=cardById(g.metodo), P=k?idxOf(g.data):idxOf(mkOf(g)+'-01');
     const d0 = k ? dueIdx(k, g.data) - (ini-1) : 0;
     for(let i=1;i<=n;i++){
       const v = parcVal(g,i);
@@ -351,7 +352,7 @@ const limiteLivre = k => { let s=0; for(let i=TODAY_IDX-1;i<TODAY_IDX+40;i++) if
 function calc(V){
   const K = keyOf(V), MM = S.meses[K] || {};
   const sal = MM.salario ?? salPadrao(V);
-  const entradasL = S.entradas.filter(e=>e.data.startsWith(K));
+  const entradasL = S.entradas.filter(e=>mkOf(e)===K);
   const extras = r2(entradasL.reduce((a,b)=>a+b.valor,0));
   const receita = r2(sal + extras);
   const pulas = MM.pulas || [], vals = MM.valores || {};
@@ -383,7 +384,7 @@ function calc(V){
   ].sort((a,b)=>a.dia-b.dia || b.valor-a.valor);
   return {V, sal, extras, receita, entradasL, cAll, cEf, moradia, reserva, outrasFixas, fixas, varCard, varAvulso, ajTot, variaveis, saldo, cats, items,
     totalGasto: r2(fixas+variaveis), cartaoHoje, porDia, diasRest, gastoHoje, restaHoje, estado, contasAll, contas: contasAll.filter(x=>!x.pulada),
-    compras: GL.filter(g=>g.data.startsWith(K))};
+    compras: GL.filter(g=>mkOf(g)===K)};
 }
 const limStatus = c => c.lim ? (c.v>=c.lim ? 'over' : c.v>=c.lim*.8 ? 'warn' : 'ok') : null;
 const LIMCOL = {ok:'var(--green)', warn:'var(--amber)', over:'var(--pink)'};
@@ -426,10 +427,10 @@ function cashRow(it, opts){
 }
 function cashMonth(V){
   const K = keyOf(V);
-  const avulsos = GL.filter(g=>!isCardM(g.metodo) && g.data.startsWith(K)).map(g=>({g, v:g.valor, i:1, n:1, card:null}));
+  const avulsos = GL.filter(g=>!isCardM(g.metodo) && mkOf(g)===K).map(g=>({g, v:g.valor, i:1, n:1, card:null}));
   const cards = S.cartoes.map(k=>({k, items:(CM[k.id+'|'+V]?.items||[]).map(it=>({...it, card:k})), aj:ajuste(k,V)})).filter(x=>x.items.length||x.aj);
   const futuras = GL.filter(g=>isCardM(g.metodo) && g.data.startsWith(K)).map(g=>{ const k=cardById(g.metodo); return {g, card:k, due:dueIdx(k,g.data), i:iniParc(g), n:nParc(g), v:pvOf(g)}; }).filter(x=>x.due>V);
-  const entradas = S.entradas.filter(e=>e.data.startsWith(K)).map(e=>({g:{...e, entrada:true}}));
+  const entradas = S.entradas.filter(e=>mkOf(e)===K).map(e=>({g:{...e, entrada:true}}));
   return {avulsos, cards, futuras, entradas};
 }
 const byDateDesc = (a,b)=> b.g.data.localeCompare(a.g.data) || (b.g.ts||0)-(a.g.ts||0);
@@ -467,7 +468,7 @@ function lancListHTML(c){
   }
   if(f==='recorrentes' || METODOS[f]){
     const items = cm.avulsos.filter(it=>(f==='todos'||f==='recorrentes'||it.g.metodo===f) && recOk(it)).sort(byDateDesc);
-    html += sec('⚡', f==='pix'?'Pix':f==='debito'?'Débito':f==='dinheiro'?'Dinheiro':'Pix, débito e dinheiro', fmt(r2(items.reduce((a,b)=>a+b.v,0))), items.map(it=>cashRow(it)).join(''));
+    html += sec('⚡', f==='pix'?'Pix':f==='debito'?'Débito':f==='dinheiro'?'Dinheiro':f==='planilha'?'Importado da planilha':'Pix, débito e dinheiro', fmt(r2(items.reduce((a,b)=>a+b.v,0))), items.map(it=>cashRow(it)).join(''));
   }
   if(f==='entradas'){
     const items = cm.entradas.sort(byDateDesc);
@@ -480,7 +481,7 @@ function lancListHTML(c){
   return html || `<div class="empty">Nada a desembolsar ${f==='todos'?'neste mês':'com esse filtro'}.<br><button class="btn ghost sm" style="margin:10px auto 0" data-add>+ Lançar gasto</button></div>`;
 }
 function lancHTML(c){
-  const chips = [['todos','Todos'],['pix','⚡ Pix'],['debito','🏦 Débito'],['dinheiro','💵 Dinheiro'],...S.cartoes.map(k=>[k.id,'💳 '+k.banco]),['recorrentes','🔁 Recorrentes'],['entradas','💰 Entradas']];
+  const chips = [['todos','Todos'],['pix','⚡ Pix'],['debito','🏦 Débito'],['dinheiro','💵 Dinheiro'],...(c.compras.some(g=>g.metodo==='planilha')?[['planilha','📄 Planilha']]:[]),...S.cartoes.map(k=>[k.id,'💳 '+k.banco]),['recorrentes','🔁 Recorrentes'],['entradas','💰 Entradas']];
   const fat = r2(c.varCard + c.ajTot), av = c.varAvulso, tot = r2(fat + av);
   const full = ui.view==='lancamentos';
   return `<section class="card span2" id="sec-lanc">
@@ -533,7 +534,7 @@ function ritmoDados(idx, ateDia){
     (CM[k.id+'|'+idx]?.items||[]).forEach(it=>{ const d = it.g.data < ini ? 0 : (it.g.data.startsWith(K) ? +it.g.data.slice(8) : n); add(d, it.v, it.g.cat); });
     const aj = ajuste(k, idx); if(aj) add(0, aj, 'Fatura (fora do app)');
   });
-  GL.forEach(g=>{ if(isCardM(g.metodo) || !g.data.startsWith(K)) return; add(+g.data.slice(8), g.valor, g.cat); });
+  GL.forEach(g=>{ if(isCardM(g.metodo) || g.fixa || mkOf(g)!==K) return; add(g.data.startsWith(K) ? +g.data.slice(8) : 0, g.valor, g.cat); });
   const acc = Array(n+1).fill(0); acc[0] = dayV[0];
   for(let d=1; d<=n; d++) acc[d] = r2(acc[d-1] + dayV[d]);
   return {acc, n, ate: acc[Math.min(ateDia, n)], total: acc[n], inicio: acc[0], cats};
@@ -756,7 +757,7 @@ function proxHTML(V){
 /* ---------- modals ---------- */
 const catSel = (attr, v) => { const l = catList(); if(v && !l.includes(v)) l.push(v); return `<select class="in" ${attr} data-catsel>${l.map(k=>`<option value="${esc(k)}" ${k===v?'selected':''}>${catOf(k).i} ${esc(k)}</option>`).join('')}<option value="__nova">＋ Nova categoria…</option></select>`; };
 const valorBig = (ff, val, ph) => `<div style="display:flex;align-items:center;gap:6px;border-bottom:2px solid var(--line)"><span style="font-size:22px;font-weight:700;color:var(--soft)">R$</span><input class="bigin" id="fValor" data-ff="${ff}" inputmode="numeric" pattern="[0-9]*" data-money autocomplete="off" placeholder="${ph||'0,00'}" value="${esc(val)}"></div>`;
-const metodoChips = sel => [...Object.entries(METODOS).map(([id,m])=>({id, l:m.i+' '+m.l})), ...S.cartoes.map(c=>({id:c.id, l:'💳 '+cname(c)}))].map(m=>`<button class="chipb ${sel===m.id?'on':''}" data-pm="${m.id}">${esc(m.l)}</button>`).join('');
+const metodoChips = sel => [...Object.entries(METODOS).filter(([id])=>id!=='planilha').map(([id,m])=>({id, l:m.i+' '+m.l})), ...S.cartoes.map(c=>({id:c.id, l:'💳 '+cname(c)}))].map(m=>`<button class="chipb ${sel===m.id?'on':''}" data-pm="${m.id}">${esc(m.l)}</button>`).join('');
 function modalHTML(){ if(ui.modal==='cat') return catModalHTML(); return ui.modal==='edit'?editHTML():ui.modal==='add'?addHTML():ui.modal==='mes'?mesHTML():ui.modal==='conta'?contaHTML():ui.modal==='rec'?recModalHTML():''; }
 function editHTML(){
   const D = ui.draft, t = ui.tab, K = mk();
@@ -841,7 +842,7 @@ function renameCatEverywhere(oldN, newN){
 function newForm(){
   const d = VIDX()===TODAY_IDX ? todayStr : `${ui.y}-${pad(ui.m+1)}-01`;
   let last = 'pix'; try{ last = localStorage.getItem('dfMetodo') || 'pix'; }catch(e){}
-  if(!METODOS[last] && !cardById(last)) last = 'pix';
+  if((!METODOS[last] && !cardById(last)) || last==='planilha') last = 'pix';
   return {id:null, descricao:'', valor:'', data:d, cat:'Alimentação', metodo:last, parcelas:1, inicio:1, modo:'total', rep:false, nome:'', dia:''};
 }
 const normTxt = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim();

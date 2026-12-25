@@ -294,6 +294,7 @@ const isCardM = m => !!cardById(m);
 const cname = k => k.banco.trim().toLowerCase()===k.nome.trim().toLowerCase() ? k.banco : k.banco+' '+k.nome;
 const METODOS = {pix:{l:'Pix',i:'⚡'}, debito:{l:'Débito',i:'🏦'}, dinheiro:{l:'Dinheiro',i:'💵'}, planilha:{l:'Planilha',i:'📄'}};
 const mkOf = g => g.mes || g.data.slice(0,7);
+const sv = g => g.reembolso ? -g.valor : g.valor;
 const metodoLabel = m => METODOS[m]?.l || (cardById(m) ? cname(cardById(m)) : 'Cartão removido');
 const salPadrao = (idx, st) => { st=st||S; const h=(st.renda.hist||[]).filter(x=>x.desde<=idx).sort((a,b)=>a.desde-b.desde).pop(); return h ? h.valor : st.renda.salario; };
 
@@ -331,12 +332,13 @@ const pvOf = g => Math.floor(g.valor/nParc(g)*100)/100;
 const parcVal = (g,i) => i===nParc(g) ? r2(g.valor - pvOf(g)*(nParc(g)-1)) : pvOf(g);
 let GL = [], CM = {}, COMP = {};
 function rebuild(){
-  GL = G(); CM = {}; COMP = {};
+  GL = G(); CM = {}; COMP = {}; REEMB = {};
+  S.gastos.forEach(g=>{ if(g.reembolso && g.de) REEMB[g.de] = r2((REEMB[g.de]||0) + g.valor); });
   GL.forEach(g=>{
     const n=nParc(g), ini=iniParc(g), k=cardById(g.metodo), P=k?idxOf(g.data):idxOf(mkOf(g)+'-01');
     const d0 = k ? dueIdx(k, g.data) - (ini-1) : 0;
     for(let i=1;i<=n;i++){
-      const v = parcVal(g,i);
+      const v = g.reembolso ? -g.valor : parcVal(g,i);
       const ci = P + (i-ini); (COMP[ci] = COMP[ci] || []).push({g, v, i, n});
       if(k){ const key=k.id+'|'+(d0+i-1); (CM[key] = CM[key] || {total:0, items:[]}); CM[key].total=r2(CM[key].total+v); CM[key].items.push({g,v,i,n}); }
     }
@@ -369,9 +371,9 @@ function calc(V){
   const ajTot = r2(S.cartoes.reduce((a,k)=>a+ajuste(k,V),0));
   const variaveis = r2(varCard + varAvulso + ajTot);
   const saldo = r2(receita - fixas - variaveis);
-  const pc = {}; const add=(k,v)=>{ if(v>0) pc[k]=r2((pc[k]||0)+v); };
+  const pc = {}; const add=(k,v)=>{ if(v) pc[k]=r2((pc[k]||0)+v); };
   cEf.forEach(c=>add(c.cat,c.valor)); items.forEach(x=>add(x.g.cat,x.v)); if(ajTot) add('Fatura (fora do app)', ajTot);
-  const cats = Object.entries(pc).map(([k,v])=>({k,v,lim:+S.limites[k]||0})).sort((a,b)=>b.v-a.v);
+  const cats = Object.entries(pc).filter(([k,v])=>v>0.004).map(([k,v])=>({k,v,lim:+S.limites[k]||0})).sort((a,b)=>b.v-a.v);
   Object.entries(S.limites).forEach(([k,l])=>{ if(+l>0 && !pc[k]) cats.push({k,v:0,lim:+l}); });
   // per day
   const dIn = dim(V); let cartaoHoje=0, porDia=null, diasRest=0, gastoHoje=0, restaHoje=null, estado;
@@ -406,28 +408,37 @@ const ICON = {
 };
 
 /* ---------- pieces ---------- */
+function reembRow(g, sub2){
+  return `<button class="tx" data-gedit="${g.id}"><span class="ic" style="background:var(--green-l)">↩️</span><span class="n"><b>${esc(g.descricao)}</b><small>${esc(g.cat)} · recebi de volta · ${esc(metodoLabel(g.metodo))}${sub2||''}</small></span><span class="v pos">− ${fmt(g.valor)}</span></button>`;
+}
+let REEMB = {};
+const reembDe = id => REEMB[id] || 0;
 function txRow(g, showDate){
+  if(g.reembolso) return reembRow(g, showDate?' · '+g.data.slice(8)+'/'+g.data.slice(5,7)+'/'+g.data.slice(2,4):'');
   if(g.entrada) return `<button class="tx" data-eedit="${g.id}"><span class="ic" style="background:var(--green-l)">💰</span><span class="n"><b>${esc(g.descricao)}</b><small>Entrada${showDate?' · '+g.data.slice(8)+'/'+g.data.slice(5,7)+'/'+g.data.slice(2,4):''}</small></span><span class="v pos">+ ${fmt(g.valor)}</span></button>`;
   const k = cardById(g.metodo), pi = parcInfo(g);
   let sub = k ? `${esc(cname(k))}${g.parcelas>1?` · ${g.parcelas}x de ${fmt(pi.pv)} · ${mLabel(pi.first)} a ${mLabel(pi.last)}`:` · fatura ${mLabel(pi.first)}`}` : esc(metodoLabel(g.metodo));
   if(g.rec) sub = '🔁 mensal · ' + sub;
+  if(reembDe(g.id)) sub += ` · <span class="pos">↩ ${fmt(reembDe(g.id))} de volta</span>`;
   if(showDate) sub = g.data.slice(8)+'/'+g.data.slice(5,7)+'/'+g.data.slice(2,4)+' · '+sub;
   return `<button class="tx" ${g.rec?`data-redit="${g.rid}"`:`data-gedit="${g.id}"`}><span class="ic">${catOf(g.cat).i}</span><span class="n"><b>${esc(g.descricao)}</b><small>${esc(g.cat)} · ${sub}</small></span><span class="v">${fmt(g.valor)}</span></button>`;
 }
 function cashRow(it, opts){
   const g = it.g, k = it.card, dm = g.data.slice(8)+'/'+g.data.slice(5,7);
   const nd = opts && opts.noDate;
+  if(g.reembolso) return reembRow(g, nd?'':' · '+dm);
   if(g.entrada) return `<button class="tx" data-eedit="${g.id}"><span class="ic" style="background:var(--green-l)">💰</span><span class="n"><b>${esc(g.descricao)}</b><small>Entrada${nd?'':' · '+dm}</small></span><span class="v pos">+ ${fmt(g.valor)}</span></button>`;
   let sub;
   if(k){ sub = [opts&&opts.showCard?esc(cname(k)):'', it.n>1?`parcela ${it.i}/${it.n}`:'', nd?'':'compra '+dm, opts&&opts.futura?`fatura ${mLabel(it.due)}`:''].filter(Boolean).join(' · '); }
   else sub = esc(metodoLabel(g.metodo)) + (nd?'':' · '+dm);
   if(g.rec) sub = '🔁 ' + sub;
+  if(reembDe(g.id)) sub += ` · <span class="pos">↩ ${fmt(reembDe(g.id))} de volta</span>`;
   const val = it.v, tot = it.n>1 ? `<small class="lbl" style="display:block;font-weight:400;text-align:right">de ${fmt(g.valor)}</small>` : '';
   return `<button class="tx" ${g.rec?`data-redit="${g.rid}"`:`data-gedit="${g.id}"`}><span class="ic">${catOf(g.cat).i}</span><span class="n"><b>${esc(g.descricao)}</b><small>${esc(g.cat)} · ${sub}</small></span><span class="v" style="text-align:right">${fmt(val)}${tot}</span></button>`;
 }
 function cashMonth(V){
   const K = keyOf(V);
-  const avulsos = GL.filter(g=>!isCardM(g.metodo) && mkOf(g)===K).map(g=>({g, v:g.valor, i:1, n:1, card:null}));
+  const avulsos = GL.filter(g=>!isCardM(g.metodo) && mkOf(g)===K).map(g=>({g, v:sv(g), i:1, n:1, card:null}));
   const cards = S.cartoes.map(k=>({k, items:(CM[k.id+'|'+V]?.items||[]).map(it=>({...it, card:k})), aj:ajuste(k,V)})).filter(x=>x.items.length||x.aj);
   const futuras = GL.filter(g=>isCardM(g.metodo) && g.data.startsWith(K)).map(g=>{ const k=cardById(g.metodo); return {g, card:k, due:dueIdx(k,g.data), i:iniParc(g), n:nParc(g), v:pvOf(g)}; }).filter(x=>x.due>V);
   const entradas = S.entradas.filter(e=>mkOf(e)===K).map(e=>({g:{...e, entrada:true}}));
@@ -534,7 +545,7 @@ function ritmoDados(idx, ateDia){
     (CM[k.id+'|'+idx]?.items||[]).forEach(it=>{ const d = it.g.data < ini ? 0 : (it.g.data.startsWith(K) ? +it.g.data.slice(8) : n); add(d, it.v, it.g.cat); });
     const aj = ajuste(k, idx); if(aj) add(0, aj, 'Fatura (fora do app)');
   });
-  GL.forEach(g=>{ if(isCardM(g.metodo) || g.fixa || mkOf(g)!==K) return; add(g.data.startsWith(K) ? +g.data.slice(8) : 0, g.valor, g.cat); });
+  GL.forEach(g=>{ if(isCardM(g.metodo) || g.fixa || mkOf(g)!==K) return; add(g.data.startsWith(K) ? +g.data.slice(8) : 0, sv(g), g.cat); });
   const acc = Array(n+1).fill(0); acc[0] = dayV[0];
   for(let d=1; d<=n; d++) acc[d] = r2(acc[d-1] + dayV[d]);
   return {acc, n, ate: acc[Math.min(ateDia, n)], total: acc[n], inicio: acc[0], cats};
@@ -851,7 +862,7 @@ const isPinned = g => S.atalhos.some(a=>normTxt(a.descricao)===normTxt(g.descric
 function histSugs(q){
   q = normTxt(q); if(!q) return [];
   const m = new Map();
-  S.gastos.slice().sort((a,b)=>(b.ts||0)-(a.ts||0)).forEach(g=>{ const k=normTxt(g.descricao); if(!k) return; const e=m.get(k); if(e){ e.n++; if(e.vals.length<3) e.vals.push(g.valor); } else m.set(k,{g, n:1, vals:[g.valor]}); });
+  S.gastos.slice().sort((a,b)=>(b.ts||0)-(a.ts||0)).forEach(g=>{ if(g.reembolso) return; const k=normTxt(g.descricao); if(!k) return; const e=m.get(k); if(e){ e.n++; if(e.vals.length<3) e.vals.push(g.valor); } else m.set(k,{g, n:1, vals:[g.valor]}); });
   m.forEach(e=>{ e.fixo = e.vals.every(v=>Math.abs(v-e.vals[0])<0.005); });
   return [...m.entries()].filter(([k])=>k.includes(q)).sort((a,b)=> (b[0].startsWith(q)-a[0].startsWith(q)) || b[1].n-a[1].n).slice(0,5).map(([k,e])=>e);
 }
@@ -904,6 +915,15 @@ function addHTML(){
       <label class="fld"><span>Categoria</span>${catSel('data-ff="cat"', f.cat)}</label></div>
       ${!editing&&nP===1?`<label class="fld" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" class="cbox" data-ffb="rep" data-rerender ${f.rep?'checked':''}><span style="color:var(--text)">🔁 Repetir todo mês (assinatura, mensalidade)</span></label>`:''}
       <div id="fhint">${hintHTML(f)}</div>`;
+  const de = f.de ? S.gastos.find(x=>x.id===f.de) : null;
+  const reembBody = `
+      ${de?`<div class="hint" style="margin-bottom:12px">↩ Referente a <b>${esc(de.descricao)}</b> (${fmt(de.valor)}, ${de.data.slice(8)}/${de.data.slice(5,7)})${reembDe(de.id)&&!f.id?` · já voltou ${fmt(reembDe(de.id))}`:''}<div class="chips" style="margin-top:8px">${[2,3,4,5].map(n=>`<button class="chipb" data-split="${n}">parte de 1/${n} · ${fmtN(Math.round(de.valor/n*100)/100)}</button>`).join('')}</div></div>`:''}
+      <label class="fld"><span>Valor que voltou pra você</span>${valorBig('valor', f.valor)}</label>
+      <label class="fld"><span>Descrição</span><input class="in" data-ff="descricao" placeholder="Ex.: Parte do Ivan no mercado" value="${esc(f.descricao)}" autocomplete="off"></label>
+      <div class="two"><label class="fld"><span>Desconta da categoria</span>${catSel('data-ff="cat"', f.cat)}</label>
+      <label class="fld"><span>Data</span><input class="in" type="date" data-ff="data" value="${esc(f.data)}"></label></div>
+      <div class="fld"><span>Recebeu por</span><div class="chips">${Object.entries(METODOS).filter(([id])=>id!=='planilha').map(([id,m])=>`<button class="chipb ${(METODOS[f.metodo]&&f.metodo!=='planilha'?f.metodo:'pix')===id?'on':''}" data-pm="${id}">${m.i} ${m.l}</button>`).join('')}</div></div>
+      <p class="lbl">Desconta esse valor dos gastos da categoria no mês (e dos limites), em vez de somar na renda. Use quando alguém te paga a parte de uma conta que você pagou.</p>`;
   const entradaBody = `
       <label class="fld"><span>Valor recebido</span>${valorBig('valor', f.valor)}</label>
       <label class="fld"><span>Descrição</span><input class="in" data-ff="descricao" placeholder="Ex.: 13º salário, freela, reembolso" value="${esc(f.descricao)}"></label>
@@ -915,12 +935,12 @@ function addHTML(){
       <label class="fld"><span>Dia do vencimento</span><input class="in" data-ff="dia" inputmode="numeric" placeholder="10" value="${esc(f.dia)}"></label></div>
       <label class="fld"><span>Categoria</span>${catSel('data-ff="cat"', f.cat)}</label>`;
   return `<div class="modal" role="dialog" aria-label="Lançar" style="max-width:540px">
-    <div class="mh"><b>${editing?(ui.addTab==='entrada'?'Editar entrada':'Editar gasto'):'Lançar'}</b><button class="x" data-close aria-label="Fechar">×</button></div>
+    <div class="mh"><b>${editing?(ui.addTab==='entrada'?'Editar entrada':ui.addTab==='reembolso'?'Editar valor recebido de volta':'Editar gasto'):'Lançar'}</b><button class="x" data-close aria-label="Fechar">×</button></div>
     <div class="mb">
-      ${editing?'':`<div class="ctog" style="margin-top:0"><button data-addtab="gasto" class="${ui.addTab==='gasto'?'on':''}">Gasto</button><button data-addtab="entrada" class="${ui.addTab==='entrada'?'on':''}">Entrada</button><button data-addtab="conta" class="${ui.addTab==='conta'?'on':''}">Conta fixa</button></div>`}
-      ${ui.addTab==='gasto'?gastoBody:ui.addTab==='entrada'?entradaBody:contaBody}
+      ${editing?'':`<div class="ctog" style="margin-top:0"><button data-addtab="gasto" class="${ui.addTab==='gasto'?'on':''}">Gasto</button><button data-addtab="reembolso" class="${ui.addTab==='reembolso'?'on':''}">Recebi de volta</button><button data-addtab="entrada" class="${ui.addTab==='entrada'?'on':''}">Entrada</button><button data-addtab="conta" class="${ui.addTab==='conta'?'on':''}">Conta fixa</button></div>`}
+      ${ui.addTab==='gasto'?gastoBody:ui.addTab==='reembolso'?reembBody:ui.addTab==='entrada'?entradaBody:contaBody}
     </div>
-    <div class="mf">${editing?'<button class="btn ghost" style="color:var(--pink);margin-right:auto" data-gdel>Excluir</button>':''}<button class="btn ghost" data-close>Cancelar</button>${!editing&&ui.addTab==='gasto'?'<button class="btn ghost" data-addsave="more">Salvar + outro</button>':''}<button class="btn" data-addsave>${editing?'Salvar':'Adicionar'}</button></div></div>`;
+    <div class="mf">${editing?'<button class="btn ghost" style="color:var(--pink);margin-right:auto" data-gdel>Excluir</button>':''}${editing&&ui.addTab==='gasto'&&!f.reembolso?'<button class="btn ghost" data-reemb-de>↩ Parte recebida</button>':''}<button class="btn ghost" data-close>Cancelar</button>${!editing&&ui.addTab==='gasto'?'<button class="btn ghost" data-addsave="more">Salvar + outro</button>':''}<button class="btn" data-addsave>${editing?'Salvar':'Adicionar'}</button></div></div>`;
 }
 function recModalHTML(){
   const f = ui.form, r = S.recorrentes.find(x=>x.id===f.id);
@@ -995,7 +1015,7 @@ async function exportCSV(){
   const q = v => { const s=String(v??''); return /[;"\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
   const n2 = v => v.toFixed(2).replace('.',',');
   const rows = [['Data','Tipo','Descrição','Categoria','Forma de pagamento','Parcelas','Valor']];
-  S.gastos.slice().sort((a,b)=>a.data.localeCompare(b.data)).forEach(g=>rows.push([g.data.split('-').reverse().join('/'),'Gasto',g.descricao,g.cat,metodoLabel(g.metodo),nParc(g)>1?`${nParc(g)}x (desde ${iniParc(g)}ª)`:'1',n2(-g.valor)]));
+  S.gastos.slice().sort((a,b)=>a.data.localeCompare(b.data)).forEach(g=>rows.push([g.data.split('-').reverse().join('/'),g.reembolso?'Recebi de volta':'Gasto',g.descricao,g.cat,metodoLabel(g.metodo),nParc(g)>1?`${nParc(g)}x (desde ${iniParc(g)}ª)`:'1',n2(-sv(g))]));
   S.recorrentes.forEach(r=>{ const end = Math.min(r.ate ?? TODAY_IDX, TODAY_IDX); for(let i=r.desde;i<=end;i++) rows.push([`${pad(Math.min(r.dia,dim(i)))}/${pad(i%12+1)}/${Math.floor(i/12)}`,'Recorrente',r.descricao,r.cat,metodoLabel(r.metodo),'1',n2(-r.valor)]); });
   S.entradas.forEach(e=>rows.push([e.data.split('-').reverse().join('/'),'Entrada',e.descricao,'','','',n2(e.valor)]));
   const csv = '﻿' + rows.map(r=>r.map(q).join(';')).join('\r\n');
@@ -1097,7 +1117,9 @@ document.addEventListener('click', e=>{
   if(d.rdel!==undefined){ S.recorrentes=S.recorrentes.filter(x=>x.id!==ui.form.id); ui.modal=null; toast('Recorrente excluído de todos os meses'); changed(); return; }
   if(d.rstop!==undefined){ const r=S.recorrentes.find(x=>x.id===ui.form.id); if(r){ r.ate=Math.max(r.desde, VIDX()); } ui.modal=null; toast(`Encerrado — último mês: ${mLabel(r.ate)}`); changed(); return; }
   if(d.rresume!==undefined){ const r=S.recorrentes.find(x=>x.id===ui.form.id); if(r) r.ate=null; ui.modal=null; toast('Recorrente reativado'); changed(); return; }
-  if(d.gedit){ const g=S.gastos.find(x=>x.id===d.gedit); if(g) openModal('add', {...newForm(), ...g, inicio:g.inicio||1, modo:'total', valor:fmtN(g.valor)}, 'gasto'); return; }
+  if(d.gedit){ const g=S.gastos.find(x=>x.id===d.gedit); if(g) openModal('add', {...newForm(), ...g, inicio:g.inicio||1, modo:'total', valor:fmtN(g.valor)}, g.reembolso?'reembolso':'gasto'); return; }
+  if(d.reembDe!==undefined){ const g=S.gastos.find(x=>x.id===ui.form.id); if(g){ const f=newForm(); f.de=g.id; f.cat=g.cat; f.metodo='pix'; f.descricao='Parte — '+g.descricao; openModal('add', f, 'reembolso'); } return; }
+  if(d.split){ syncForm(); const g=S.gastos.find(x=>x.id===ui.form.de); if(g){ ui.form.valor=fmtN(Math.round(g.valor/+d.split*100)/100); render(); } return; }
   if(d.eedit){ const e=S.entradas.find(x=>x.id===d.eedit); if(e) openModal('add', {...newForm(), ...e, valor:fmtN(e.valor)}, 'entrada'); return; }
   if(d.gdel!==undefined){ const id=ui.form.id; S.gastos=S.gastos.filter(x=>x.id!==id); S.entradas=S.entradas.filter(x=>x.id!==id); ui.modal=null; toast('Excluído'); changed(); return; }
   if(d.mes!==undefined){ const MM=S.meses[mk()]||{}; openModal('mes', {salario:fmtN(MM.salario ?? salPadrao(VIDX())), padrao:false, eDesc:'', eValor:''}); return; }
@@ -1132,6 +1154,14 @@ document.addEventListener('click', e=>{
     }
     if(!valor){ toast('Informe o valor'); return; }
     if(!/^\d{4}-\d{2}-\d{2}$/.test(f.data)){ toast('Informe a data'); return; }
+    if(ui.addTab==='reembolso'){
+      const met = METODOS[f.metodo] && f.metodo!=='planilha' ? f.metodo : 'pix';
+      const rg = {id:f.id||uid('g'), reembolso:true, descricao:(f.descricao||'').trim()||('Parte recebida — '+f.cat), valor, data:f.data, cat:f.cat, metodo:met, parcelas:1, inicio:1, ts:f.ts||Date.now()};
+      if(f.de) rg.de = f.de;
+      const ri = S.gastos.findIndex(x=>x.id===rg.id); if(ri>=0) S.gastos[ri]=rg; else S.gastos.push(rg);
+      if(idxOf(rg.data) !== VIDX() && ri<0) goMonth(idxOf(rg.data));
+      ui.modal=null; toast(ri>=0?'Atualizado':`↩ ${fmt(valor)} descontado de ${esc(rg.cat)}`); changed(); return;
+    }
     if(ui.addTab==='entrada'){
       const en = {id:f.id||uid('e'), descricao:(f.descricao||'').trim()||'Entrada', valor, data:f.data, ts:f.ts||Date.now()};
       const ei = S.entradas.findIndex(x=>x.id===en.id); if(ei>=0) S.entradas[ei]=en; else S.entradas.push(en);
